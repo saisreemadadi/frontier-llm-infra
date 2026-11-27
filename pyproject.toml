@@ -1,0 +1,36 @@
+[project]
+name = "frontier-llm-infra"
+version = "0.1.0"
+description = "LLM inference, quantization benchmarks, and distributed training from scratch."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "torch>=2.4",
+  "numpy>=1.26",
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "safetensors>=0.4",
+  "matplotlib>=3.9",
+]
+
+[project.optional-dependencies]
+inference = ["transformers>=4.45", "vllm>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/frontier_llm"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
