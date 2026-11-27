@@ -1,0 +1,13 @@
+# Tiny model for fast tests. Runs on CPU in well under a second.
+vocab_size: 100
+dim: 64
+n_layers: 2
+n_heads: 4
+n_kv_heads: 2
+head_dim: 16
+ffn_hidden: 128
+max_seq_len: 64
+rope_theta: 10000.0
+norm_eps: 1.0e-5
+tie_embeddings: true
+dtype: float32

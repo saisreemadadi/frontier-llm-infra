@@ -1,0 +1,13 @@
+run_name: day1-smoke
+seed: 1337
+data_dir: data/tiny
+out_dir: runs/day1-smoke
+seq_len: 128
+batch_size: 8
+max_steps: 1000
+warmup_steps: 100
+lr: 3.0e-4
+min_lr_ratio: 0.1
+weight_decay: 0.1
+grad_clip: 1.0
+eval_every: 200

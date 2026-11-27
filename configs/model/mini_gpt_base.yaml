@@ -1,0 +1,13 @@
+# Base Mini-GPT shape. Write exponents as 1.0e-5, not 1e-5: PyYAML reads 1e-5 as a string.
+vocab_size: 32000
+dim: 768
+n_layers: 12
+n_heads: 12
+n_kv_heads: 4
+head_dim: 64
+ffn_hidden: 2048
+max_seq_len: 2048
+rope_theta: 10000.0
+norm_eps: 1.0e-5
+tie_embeddings: true
+dtype: bfloat16

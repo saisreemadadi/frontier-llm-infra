@@ -1,0 +1,9 @@
+engine: hf
+model_id: Qwen/Qwen2.5-0.5B
+dtype: bfloat16
+batch_sizes: [1, 8]
+prompt_lens: [128]
+output_lens: [64]
+warmup_iters: 3
+repeats: 5
+out_dir: results/raw
