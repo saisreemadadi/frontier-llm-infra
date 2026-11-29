@@ -10,7 +10,8 @@ import torch
 import torch.nn as nn
 # F provides stateless functions such as silu and scaled_dot_product_attention.
 import torch.nn.functional as F
-
+# Import the checkpoint function, which discards activations and recomputes them during backward.
+from torch.utils.checkpoint import checkpoint
 # Our typed config class, which holds the model's sizes (dim, n_layers, and so on).
 from frontier_llm.common.config import MiniGPTConfig
 
@@ -59,54 +60,100 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
 
 
-# Multi-head self-attention, with fewer key/value heads than query heads (GQA).
+# Multi-head self-attention with fewer key/value heads than query heads (GQA).
 class Attention(nn.Module):
     # Builds the four projection matrices.
     def __init__(self, cfg: MiniGPTConfig) -> None:
-        # Sets up nn.Module bookkeeping.
+        # Sets up nn.Module bookkeeping so PyTorch can find this layer's weights.
         super().__init__()
         # Number of query heads.
         self.n_heads = cfg.n_heads
-        # Number of key/value heads. This is smaller than n_heads in GQA, which saves memory.
+        # Number of key/value heads. Smaller than n_heads in GQA.
         self.n_kv_heads = cfg.n_kv_heads
         # Width of each head.
         self.head_dim = cfg.head_dim
-        # Projects the input to queries: dim -> n_heads * head_dim.
+        # Checkpoint mode for this layer: "none" or "selective". The policy function sets it.
+        self.ckpt_mode = "none"
+        # Projects the input to queries.
         self.wq = nn.Linear(cfg.dim, cfg.n_heads * cfg.head_dim, bias=False)
-        # Projects the input to keys. The output is smaller because there are fewer KV heads.
+        # Projects the input to keys, using the smaller number of KV heads.
         self.wk = nn.Linear(cfg.dim, cfg.n_kv_heads * cfg.head_dim, bias=False)
-        # Projects the input to values. Same shape as keys.
+        # Projects the input to values, same shape as keys.
         self.wv = nn.Linear(cfg.dim, cfg.n_kv_heads * cfg.head_dim, bias=False)
-        # Maps the concatenated head outputs back to the model width.
+        # Maps the combined head outputs back to the model width.
         self.wo = nn.Linear(cfg.n_heads * cfg.head_dim, cfg.dim, bias=False)
+
+    # Runs only the attention math: softmax(QKᵀ)V. This is the part "selective" checkpointing recomputes.
+    def _attn_core(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        # In selective mode during training, discard this output and recompute it during backward.
+        if self.ckpt_mode == "selective" and self.training:
+            # Run the fused attention kernel under checkpointing. use_reentrant=False avoids the silent gradient bug.
+            return checkpoint(
+                F.scaled_dot_product_attention, q, k, v, is_causal=True, use_reentrant=False
+            )
+        # Otherwise run attention normally and keep its intermediates.
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True)
 
     # Runs attention on x, which has shape (batch, seq, dim).
     def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        # Read batch size B and sequence length T from the input shape. The last dimension is not needed.
+        # Read batch size B and sequence length T from the input shape.
         B, T, _ = x.shape
-        # Project to queries, split the last dimension into heads, and move heads before the sequence.
+        # Project to queries, split into heads, and move heads before the sequence dimension.
         q = self.wq(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
-        # Same steps for keys, using the smaller number of KV heads.
+        # Same steps for keys, using the KV head count.
         k = self.wk(x).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
         # Same steps for values.
         v = self.wv(x).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
-        # Rotate the queries by each token's position. cos[:T] keeps only the first T positions.
+        # Rotate queries by each token's position. cos[:T] keeps the first T positions.
         q = apply_rope(q, cos[:T], sin[:T])
-        # Rotate the keys the same way. Values are not rotated.
+        # Rotate keys the same way. Values are not rotated.
         k = apply_rope(k, cos[:T], sin[:T])
         # How many query heads share each KV head.
         rep = self.n_heads // self.n_kv_heads
-        # Copy each key head so there are as many key heads as query heads.
+        # Repeat each key head so the count matches the query heads.
         k = k.repeat_interleave(rep, dim=1)
-        # Copy each value head the same way.
+        # Repeat each value head the same way.
         v = v.repeat_interleave(rep, dim=1)
-        # Compute attention. is_causal=True masks out future tokens. This is one fused GPU kernel.
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-        # Move heads next to the feature dimension, then flatten them. contiguous() is needed before view().
+        # Run the attention core, which may be checkpointed.
+        out = self._attn_core(q, k, v)
+        # Move heads next to the feature dimension and flatten them. contiguous() is needed before view().
         out = out.transpose(1, 2).contiguous().view(B, T, self.n_heads * self.head_dim)
         # Map the combined heads back to the model width.
         return self.wo(out)
 
+
+# One transformer layer: attention and feed-forward, each with a residual connection.
+class Block(nn.Module):
+    # Builds the two norms, the attention sublayer, and the MLP sublayer.
+    def __init__(self, cfg: MiniGPTConfig) -> None:
+        # Sets up nn.Module bookkeeping.
+        super().__init__()
+        # Normalizes the input before attention (pre-norm).
+        self.attn_norm = RMSNorm(cfg.dim, cfg.norm_eps)
+        # The attention sublayer.
+        self.attn = Attention(cfg)
+        # Normalizes the input before the MLP.
+        self.mlp_norm = RMSNorm(cfg.dim, cfg.norm_eps)
+        # The feed-forward sublayer.
+        self.mlp = MLP(cfg)
+        # Checkpoint mode for the whole block: "none" or "full". The policy function sets it.
+        self.ckpt_mode = "none"
+
+    # Runs the block's math with no checkpointing logic. Full checkpointing calls this.
+    def _forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        # Add the attention output to the input (residual connection).
+        x = x + self.attn(self.attn_norm(x), cos, sin)
+        # Add the MLP output to the result, and return it.
+        return x + self.mlp(self.mlp_norm(x))
+
+    # Runs the block, optionally under full checkpointing.
+    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        # In full mode during training, discard all of this block's activations and recompute them in backward.
+        if self.ckpt_mode == "full" and self.training:
+            # Only x is saved. _forward runs again during backward. use_reentrant=False is the safe setting.
+            return checkpoint(self._forward, x, cos, sin, use_reentrant=False)
+        # Otherwise run the block normally.
+        return self._forward(x, cos, sin)
 
 # Feed-forward block using SwiGLU, a gated activation.
 class MLP(nn.Module):
@@ -130,27 +177,6 @@ class MLP(nn.Module):
         return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
-# One transformer layer: attention and feed-forward, each with a residual connection.
-class Block(nn.Module):
-    # Builds the two norms, the attention, and the MLP.
-    def __init__(self, cfg: MiniGPTConfig) -> None:
-        # Sets up nn.Module bookkeeping.
-        super().__init__()
-        # Normalizes the input before attention (pre-norm).
-        self.attn_norm = RMSNorm(cfg.dim, cfg.norm_eps)
-        # The attention sublayer.
-        self.attn = Attention(cfg)
-        # Normalizes the input before the MLP.
-        self.mlp_norm = RMSNorm(cfg.dim, cfg.norm_eps)
-        # The feed-forward sublayer.
-        self.mlp = MLP(cfg)
-
-    # Runs one layer on x.
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        # Add the attention output to the input (residual connection). The input is normalized first.
-        x = x + self.attn(self.attn_norm(x), cos, sin)
-        # Add the MLP output the same way, and return the result.
-        return x + self.mlp(self.mlp_norm(x))
 
 
 # The full language model: token embeddings, a stack of blocks, and an output head.
