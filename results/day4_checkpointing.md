@@ -5,7 +5,7 @@ This study measures how much GPU memory activation checkpointing saves on a 100M
 ## Setup
 
 - **Hardware:** Google Colab, NVIDIA T4 (16 GB)
-- **Software:** torch TORCH_VERSION, fp16 autocast, AdamW
+- **Software:** torch version 2.14.1+cu130, fp16 autocast, AdamW
 - **Model:** `configs/model/mini_gpt_base.yaml` (100,092,672 parameters, 12 layers, dim 768, 12 query heads, 4 KV heads, SwiGLU width 2048)
 - **Modes:**
   - `none`: no checkpointing
