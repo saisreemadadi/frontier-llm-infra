@@ -1,4 +1,4 @@
-# Day 3: Mixed Precision (Lesson 24)
+# Day 3: Mixed Precision
 
 Compares fp32, bf16, and fp16 training of a small Mini-GPT on the same data and seed.
 
