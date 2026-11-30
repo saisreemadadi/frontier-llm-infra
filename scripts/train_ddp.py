@@ -124,6 +124,9 @@ def train_worker(
             # Record the averaged loss on rank 0.
             if rank == 0:
                 losses.append(avg.item())
+            # Log the averaged loss every 50 steps, so the curve can be checked.
+            if rank == 0 and step % 50 == 0:
+                log.info("step", extra={"fields": {"step": step, "loss": round(avg.item(), 4)}})
             # Count this step.
             step += 1
             # Stop as soon as the requested number of steps is reached.
@@ -203,4 +206,3 @@ def main() -> int:
 if __name__ == "__main__":
     # Pass main's return value to the operating system as the exit code.
     raise SystemExit(main())
-    
