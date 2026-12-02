@@ -27,7 +27,8 @@ def _cfg() -> MiniGPTConfig:
         update={"vocab_size": 50}
     )
 
-
+# FSDP needs at least two CUDA devices for real sharding. Skip otherwise.
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="FSDP sharding test needs 2+ CUDA GPUs")
 # Runs DDP and FSDP on 2 CPU processes and compares losses, weights, and parameter counts.
 def test_fsdp_matches_ddp(tmp_path):
     # The model config for this test.
@@ -64,4 +65,3 @@ def test_fsdp_matches_ddp(tmp_path):
     assert ddp["local_numel"] == count_params(cfg)
     # FSDP on 2 ranks stores about half. The bound allows for small padding.
     assert fsdp["local_numel"] < 0.6 * ddp["local_numel"]
-    

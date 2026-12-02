@@ -43,6 +43,10 @@ def main() -> int:
     # Reads the arguments.
     args = parser.parse_args()
 
+    # FSDP does not run on CPU, so fail early with a clear message instead of a deep traceback.
+    if args.backend == "gloo":
+        raise SystemExit("FSDP needs CUDA. Run with --backend nccl on a GPU machine.")
+
     # Load the config, with a 50-token vocabulary.
     cfg = load_config(args.config, MiniGPTConfig).model_copy(update={"vocab_size": 50})
     # Fixed inputs, the same for every run.
@@ -96,4 +100,3 @@ def main() -> int:
 if __name__ == "__main__":
     # Pass main's return value to the operating system as the exit code.
     raise SystemExit(main())
-    
