@@ -1,4 +1,4 @@
-# Day 5: Data Parallelism (DDP) and Ring All-Reduce
+﻿# Day 5: Data Parallelism (DDP) and Ring All-Reduce
 
 This study checks three things: the communication formula for ring all-reduce, whether DistributedDataParallel (DDP) gives the same gradients as one large batch, and whether training still converges when the batch is split across processes.
 
@@ -14,12 +14,12 @@ This study checks three things: the communication formula for ring all-reduce, w
 
 In a ring of N GPUs, each GPU sends and receives during two phases:
 
-- **Reduce-scatter (N−1 steps):** each GPU sends one chunk of size S/N and adds the chunk it receives.
-- **All-gather (N−1 steps):** each GPU forwards finished chunks until all GPUs hold the full result.
+- **Reduce-scatter (Nâˆ’1 steps):** each GPU sends one chunk of size S/N and adds the chunk it receives.
+- **All-gather (Nâˆ’1 steps):** each GPU forwards finished chunks until all GPUs hold the full result.
 
-Bytes sent per GPU: 2 × (N−1)/N × S, where S is the gradient size in bytes.
+Bytes sent per GPU: 2 Ã— (Nâˆ’1)/N Ã— S, where S is the gradient size in bytes.
 
-For mini_gpt_base with fp32 gradients, S = 100,092,672 × 4 bytes = 400.4 MB.
+For mini_gpt_base with fp32 gradients, S = 100,092,672 Ã— 4 bytes = 400.4 MB.
 
 | GPUs (N) | Bytes sent per GPU | Transfer time at 12 GB/s (example link) |
 |---|---|---|
@@ -27,18 +27,18 @@ For mini_gpt_base with fp32 gradients, S = 100,092,672 × 4 bytes = 400.4 MB.
 | 4 | 600.6 MB | 50 ms |
 | 8 | 700.5 MB | 58 ms |
 
-The transfer times assume a 12 GB/s link and no latency. They are model predictions, not measurements. The time model also adds 2(N−1) message latencies, which are negligible at this size.
+The transfer times assume a 12 GB/s link and no latency. They are model predictions, not measurements. The time model also adds 2(Nâˆ’1) message latencies, which are negligible at this size.
 
 For comparison, a naive reduction to one root GPU at N = 4 sends 1.2 GB into the root.
 
-**Finding:** the per-GPU traffic stays between 2S×(N−1)/N, approaching 2S as N grows. Adding GPUs does not increase what each GPU sends, which is why the ring scales.
+**Finding:** the per-GPU traffic stays between 2SÃ—(Nâˆ’1)/N, approaching 2S as N grows. Adding GPUs does not increase what each GPU sends, which is why the ring scales.
 
 ## 2. Ring simulation: correctness
 
 `simulate_ring_allreduce` runs both phases on plain Python lists and checks two things:
 
 - every simulated GPU ends with the element-wise sum of all inputs;
-- each GPU sends exactly 2(N−1)·L/N elements, matching the traffic formula.
+- each GPU sends exactly 2(Nâˆ’1)Â·L/N elements, matching the traffic formula.
 
 Result: both checks pass in `tests/distributed/test_ring_math.py`, along with the formula, time model, and efficiency tests.
 
@@ -49,14 +49,14 @@ Result: both checks pass in `tests/distributed/test_ring_math.py`, along with th
 | Measurement | Result |
 |---|---|
 | Equivalence test, `tests/distributed/test_ddp_equivalence.py` | PASSED |
-| Largest absolute gradient difference across all parameters | 1.49 × 10⁻⁸ |
-| Tolerance in the test | 1 × 10⁻⁵ |
+| Largest absolute gradient difference across all parameters | 1.49 Ã— 10â»â¸ |
+| Tolerance in the test | 1 Ã— 10â»âµ |
 
 **Finding:** the difference is at float32 precision, about 1e-8 relative to gradients of order 1. Averaging across processes gives the same gradients as one large batch, when the shards are equal in size.
 
 ## 4. Training curves
 
-Each DDP step averages gradients over an effective batch of 16 (2 processes × 8). Logged losses are averaged across processes, and only rank 0 writes them.
+Each DDP step averages gradients over an effective batch of 16 (2 processes Ã— 8). Logged losses are averaged across processes, and only rank 0 writes them.
 
 ### 2 processes, gloo, 300 steps (git_sha bef3e20)
 

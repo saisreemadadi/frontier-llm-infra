@@ -4,7 +4,7 @@ This study checks that splitting the MLP and attention weights across ranks repr
 
 ## Setup
 
-- **Laptop:** Windows, CPU, gloo backend, 2 processes. Torch version: LAPTOP_TORCH_VERSION
+- **Laptop:** Windows, CPU, gloo backend, 2 processes. Torch version: 2.14.0+cpu
 - **Colab:** Linux, CPU gloo, 2 processes. Torch version: 2.14.1+cu130
 - **Model:** `configs/model/mini_gpt_test.yaml` (dim 64, 4 query heads, 2 KV heads, head dim 16, FFN width 128)
 - **Input:** fixed random tensor of shape 2 × 8 × 64, the same on every rank
