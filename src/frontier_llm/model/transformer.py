@@ -14,6 +14,8 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 # Our typed config class, which holds the model's sizes (dim, n_layers, and so on).
 from frontier_llm.common.config import MiniGPTConfig
+# The sparse feed-forward layer, used when n_experts is above zero.
+from frontier_llm.model.moe import MoEFeedForward
 
 
 # RMSNorm: scales each token's vector so its size is about 1, then applies a learned gain.
@@ -134,8 +136,8 @@ class Block(nn.Module):
         self.attn = Attention(cfg)
         # Normalizes the input before the MLP.
         self.mlp_norm = RMSNorm(cfg.dim, cfg.norm_eps)
-        # The feed-forward sublayer.
-        self.mlp = MLP(cfg)
+        # Use the sparse layer when experts are configured, otherwise the dense MLP as before.
+        self.mlp = MoEFeedForward(cfg) if cfg.n_experts > 0 else MLP(cfg)
         # Checkpoint mode for the whole block: "none" or "full". The policy function sets it.
         self.ckpt_mode = "none"
 
@@ -228,3 +230,15 @@ class MiniGPT(nn.Module):
         # Normalize once more, then compute one score per vocabulary token at each position.
         return self.lm_head(self.norm(x))
     
+        # Adds up the load-balancing loss from every MoE layer. Returns zero for a dense model.
+    def aux_loss(self) -> torch.Tensor:
+        # Start from zero, on the same device as the weights.
+        total = self.embed.weight.new_zeros(())
+        # Visit every block.
+        for block in self.blocks:
+            # Add the loss from this block, if its feed-forward layer is a MoE layer.
+            if isinstance(block.mlp, MoEFeedForward):
+                total = total + block.mlp.last_aux
+        # Return the sum across all MoE layers.
+        return total
+        

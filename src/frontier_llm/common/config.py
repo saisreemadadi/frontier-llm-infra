@@ -30,12 +30,26 @@ class MiniGPTConfig(StrictModel):
     tie_embeddings: bool = True
     dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
 
+    # Number of experts per feed-forward layer. 0 means a normal dense feed-forward layer.
+    n_experts: int = Field(default=0, ge=0)
+    # How many experts each token is routed to.
+    top_k: int = Field(default=2, gt=0)
+    # Capacity multiplier. Each expert accepts at most factor × k × tokens / experts tokens.
+    capacity_factor: float = Field(default=1.25, gt=0)
+
     @model_validator(mode="after")
     def _check_gqa(self) -> MiniGPTConfig:
         if self.n_heads % self.n_kv_heads != 0:
             raise ValueError(
                 f"n_heads ({self.n_heads}) must be divisible by n_kv_heads ({self.n_kv_heads}) for GQA"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_moe(self) -> MiniGPTConfig:
+        # A token cannot be routed to more experts than exist.
+        if self.n_experts > 0 and self.top_k > self.n_experts:
+            raise ValueError(f"top_k ({self.top_k}) cannot exceed n_experts ({self.n_experts})")
         return self
 
 
