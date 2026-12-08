@@ -44,44 +44,48 @@ def shard_cols(w: torch.Tensor, rank: int, world: int) -> torch.Tensor:
     return w[:, rank * k : (rank + 1) * k].clone()
 
 
-# Operator f: does nothing in forward, and sums input gradients across ranks in backward.
+# Operator f: identity in forward, all-reduce of the input gradient in backward.
 class _CopyToTP(torch.autograd.Function):
-    # Forward: pass the input through unchanged. view_as returns an alias, which autograd accepts.
+    # Forward gets the input x and the group to use later for the all-reduce.
     @staticmethod
-    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+    def forward(ctx, x: torch.Tensor, group) -> torch.Tensor:
+        # Save the group, so backward can use the same one.
+        ctx.group = group
+        # Return x unchanged, as an alias of the same data.
         return x.view_as(x)
 
-    # Backward: each rank computed only part of the input gradient, so sum the parts across ranks.
+    # Backward: each rank computed only part of the input gradient, so sum the parts within the tp group.
     @staticmethod
-    def backward(ctx, grad: torch.Tensor) -> torch.Tensor:
-        # Copy first, so the all-reduce does not change a tensor that autograd may still hold.
+    def backward(ctx, grad: torch.Tensor):
+        # Copy first, so the all-reduce does not change a tensor that autograd may still need.
         grad = grad.clone()
-        # Sum this gradient across all ranks, in place on the copy.
-        dist.all_reduce(grad)
-        # Return the summed gradient to the layer before this one.
-        return grad
+        # Sum across the tp group only.
+        dist.all_reduce(grad, group=ctx.group)
+        # One return value per forward input: the gradient for x, and None for the group argument.
+        return grad, None
 
-
-# Operator g: sums partial outputs across ranks in forward, and does nothing in backward.
+# Operator g: all-reduce of partial outputs in forward, identity in backward.
 class _ReduceFromTP(torch.autograd.Function):
-    # Forward: each rank holds a partial output, so sum them so every rank gets the full output.
+    # Forward gets the partial output and the group.
     @staticmethod
-    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+    def forward(ctx, x: torch.Tensor, group) -> torch.Tensor:
         # Copy the partial output, so the all-reduce does not modify the caller's tensor.
         y = x.clone()
-        # Sum the partial outputs across ranks.
-        dist.all_reduce(y)
-        # Return the full output, identical on every rank.
+        # Sum the partial outputs across the tp group.
+        dist.all_reduce(y, group=group)
+        # Every rank in the group now holds the full output.
         return y
 
-    # Backward: every rank already has the full output gradient, so pass it through unchanged.
+    # Backward: every rank already holds the full output gradient, so pass it through.
     @staticmethod
-    def backward(ctx, grad: torch.Tensor) -> torch.Tensor:
-        return grad
-
+    def backward(ctx, grad: torch.Tensor):
+        # One return value per forward input: the gradient for x, and None for the group argument.
+        return grad, None
 
 # A linear layer whose output features are split across ranks. Each rank holds out_local rows of the weight.
 class ColumnParallelLinear(nn.Module):
+    # The process group used for tensor-parallel collectives. None means the default group.
+    tp_group = None
     # Builds one local slice of the weight.
     def __init__(self, in_features: int, out_local: int, copy_input: bool = True) -> None:
         # Sets up nn.Module bookkeeping.
@@ -97,13 +101,15 @@ class ColumnParallelLinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Apply operator f if this layer owns the input copy.
         if self.copy_input:
-            x = _CopyToTP.apply(x)
+            x = _CopyToTP.apply(x, self.tp_group)
         # Multiply by the local rows. The result holds out_local output features for every token.
         return F.linear(x, self.weight)
 
 
 # A linear layer whose input features are split across ranks. Each rank holds in_local columns of the weight.
 class RowParallelLinear(nn.Module):
+    # The process group used for tensor-parallel collectives. None means the default group.
+    tp_group = None
     # Builds one local slice of the weight.
     def __init__(self, in_local: int, out_features: int) -> None:
         # Sets up nn.Module bookkeeping.
@@ -118,11 +124,13 @@ class RowParallelLinear(nn.Module):
         # Each rank multiplies its input slice by its columns. The result is a partial sum of the true output.
         partial = F.linear(x_local, self.weight)
         # Sum partials across ranks, so every rank gets the full output.
-        return _ReduceFromTP.apply(partial)
+        return _ReduceFromTP.apply(partial, self.tp_group)
 
 
 # A tensor-parallel SwiGLU MLP: gate and up are column-parallel, and down is row-parallel.
 class TPMLP(nn.Module):
+    # The process group used for tensor-parallel collectives. None means the default group.
+    tp_group = None
     # Builds the three local weight slices.
     def __init__(self, dim: int, ffn_local: int) -> None:
         # Sets up nn.Module bookkeeping.
@@ -137,7 +145,7 @@ class TPMLP(nn.Module):
     # Computes the MLP output on every rank.
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Apply operator f once, so the backward all-reduce happens once for the shared input.
-        x = _CopyToTP.apply(x)
+        x = _CopyToTP.apply(x, self.tp_group)
         # SiLU of the gate, times the up projection, then the row-parallel down projection.
         # The elementwise product needs no communication, since gate and up hold the same feature slice.
         return self.down(F.silu(self.gate(x)) * self.up(x))
@@ -162,6 +170,8 @@ class TPMLP(nn.Module):
 
 # Tensor-parallel multi-head attention: query, key, and value are column-parallel by head, and the output is row-parallel.
 class TPAttention(nn.Module):
+    # The process group used for tensor-parallel collectives. None means the default group.
+    tp_group = None
     # Builds local projections for this rank's share of the heads.
     def __init__(self, cfg: MiniGPTConfig, world: int) -> None:
         # Sets up nn.Module bookkeeping.
@@ -189,7 +199,7 @@ class TPAttention(nn.Module):
     # Runs attention on this rank's heads, then sums the output across ranks.
     def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
         # Apply operator f once to the shared input.
-        x = _CopyToTP.apply(x)
+        x = _CopyToTP.apply(x, self.tp_group)
         # Read batch size and sequence length.
         B, T, _ = x.shape
         # Queries for this rank's heads, shaped (batch, heads, seq, head_dim).
