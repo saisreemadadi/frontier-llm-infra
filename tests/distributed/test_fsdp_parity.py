@@ -43,7 +43,7 @@ def test_fsdp_matches_ddp(tmp_path):
     # Start 2 processes. Each runs both DDP and FSDP training.
     mp.spawn(
         fsdp_parity_worker,
-        args=(2, free_port(), "gloo", cfg.model_dump(), x, y, 10, 1e-2, str(out)),
+        args=(2, free_port(), "nccl", cfg.model_dump(), x, y, 10, 1e-2, str(out)),
         nprocs=2,
         join=True,
     )
