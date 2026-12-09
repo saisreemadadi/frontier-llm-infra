@@ -1,0 +1,25 @@
+{
+    "world": 2,
+    "elements": 100092672,
+    "size_MB": 400.4,
+    "ops": {
+      "allreduce": {
+        "ms": 99.04,
+        "busbw_GBps": 4.04
+      },
+      "reducescatter": {
+        "ms": 62.49,
+        "busbw_GBps": 3.2
+      },
+      "allgather": {
+        "ms": 62.25,
+        "busbw_GBps": 3.22
+      }
+    },
+    "rs_plus_ag_ms": 124.74,
+    "nccl_p2p_disable": "1",
+    "gpu": "Tesla T4",
+    "torch": "2.11.0+cu130",
+    "cuda": "13.0"
+  }
+  
